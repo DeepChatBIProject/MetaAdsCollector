@@ -1,0 +1,17 @@
+version: '3.8'
+services:
+  mac-mcp:
+    build: .
+    container_name: meta-ads-collector-mcp
+    restart: unless-stopped
+    env_file:
+      - .env
+    ports:
+      - "0.0.0.0:8025:8025"
+    logging:
+      driver: json-file
+      options:
+        max-size: 20m
+        max-file: "3"
+    volumes:
+      - ./output:/app/output

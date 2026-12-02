@@ -725,6 +725,39 @@ class MetaAdsClient:
             # keep the call so extraction picks them up if that changes.
             self._doc_ids = self._extract_doc_ids(response.text)
 
+            # Step 2.5: Visit the Ad Library page to get fresh doc_ids
+            # and handle any JS verification challenge.  This must happen
+            # after homepage bootstrap so we carry real cookies/tokens.
+            try:
+                logger.debug("Attempting Ad Library page fetch for doc_ids...")
+                time.sleep(random.uniform(0.8, 1.8))
+                lib_headers = dict(self._fingerprint.get_default_headers())
+                lib_headers["sec-fetch-site"] = "same-origin"
+                lib_response = self._make_request(
+                    "GET",
+                    self.AD_LIBRARY_URL,
+                    headers=lib_headers,
+                    params={
+                        "active_status": "active",
+                        "country": "US",
+                        "q": "test",
+                    },
+                )
+                logger.debug(f"Ad Library page status: {lib_response.status_code}, body_len={len(lib_response.text)}")
+
+                # If we got past the challenge and have real content, extract doc_ids
+                if lib_response.status_code == 200 and len(lib_response.text) > 1000:
+                    lib_doc_ids = self._extract_doc_ids(lib_response.text)
+                    if lib_doc_ids:
+                        self._doc_ids.update(lib_doc_ids)
+                        logger.info(f"Extracted {len(lib_doc_ids)} fresh doc_ids from Ad Library page")
+                    else:
+                        logger.debug("Ad Library page loaded but no doc_ids found in HTML")
+                else:
+                    logger.debug(f"Ad Library page returned {lib_response.status_code} (possibly challenge or empty)")
+            except Exception as lib_err:
+                logger.debug(f"Ad Library page fetch skipped: {lib_err}")
+
             logger.debug(f"Extracted tokens: {list(self._tokens.keys())}")
 
             # Generate fallback values for missing tokens
@@ -809,6 +842,20 @@ class MetaAdsClient:
                     logger.warning(f"Rate limited. Waiting {wait_time:.2f}s before retry...")
                     time.sleep(wait_time)
                     continue
+
+                # Check for JavaScript verification challenge (challenge=3)
+                if (
+                    response.status_code == 403
+                    or "__rd_verify_" in response.text
+                    or "executeChallenge" in response.text
+                    or "challenge=" in response.text[:500]
+                ):
+                    if self._handle_challenge(response):
+                        logger.info("Challenge resolved, retrying request...")
+                        time.sleep(random.uniform(1.0, 2.5))
+                        continue
+                    else:
+                        logger.warning("Challenge handling failed, proceeding anyway")
 
                 # Mark proxy as successful
                 if self._proxy_pool and proxy_url:

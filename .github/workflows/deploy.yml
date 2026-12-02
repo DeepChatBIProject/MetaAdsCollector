@@ -1,0 +1,44 @@
+name: Deploy MetaAdsCollector MCP
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+concurrency:
+  group: mac-mcp-deploy
+  cancel-in-progress: false
+
+jobs:
+  smoke-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup Python 3.10
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      - name: Install deps & Smoke Test (MCP)
+        run: |
+          python -m pip install -U pip
+          pip install ".[stealth,mcp]"
+          python -c "import meta_ads_collector; print('✅ core collector ok')"
+          python -c "import mcp.server; print('✅ mcp server module ok')"
+
+  deploy:
+    needs: smoke-test
+    runs-on: ubuntu-latest
+    steps:
+      - name: SSH deploy to VPS
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USER }}
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          script: |
+            set -e
+            cd /opt/MetaAdsCollector
+            git pull origin main
+            docker compose build --no-cache
+            docker compose up -d --remove-orphans
+            docker image prune -f
+            echo "🎉 MCP service deployed successfully"
