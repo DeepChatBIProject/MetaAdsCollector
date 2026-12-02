@@ -1,0 +1,35 @@
+# ============================================================
+# /etc/systemd/system/meta-ads-api.service
+# systemd 服务文件 — 让 API 开机自启 + 崩溃自动拉起
+# ============================================================
+# 部署:
+#   sudo cp deploy/meta-ads-api.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now meta-ads-api
+#
+# 命令:
+#   sudo systemctl status  meta-ads-api
+#   sudo journalctl -u    meta-ads-api -f
+#   sudo systemctl restart meta-ads-api
+# ============================================================
+
+[Unit]
+Description=Meta Ads Collector REST API
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/opt/MetaAdsCollector
+ExecStart=/opt/MetaAdsCollector/.venv/bin/uvicorn api_server:app --host 0.0.0.0 --port 8026 --workers 1 --log-level info
+Restart=on-failure
+RestartSec=5
+EnvironmentFile=/opt/MetaAdsCollector/.env
+
+# 日志
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,55 @@
+# ============================================================
+# Meta Ads Collector REST API — 生产镜像
+# 多阶段构建 + 非 root 用户 + slim 基础层
+# ============================================================
+
+# --- 阶段 1: builder ---
+FROM python:3.11-slim AS builder
+
+WORKDIR /build
+
+# 系统编译依赖
+RUN apt-get update && apt-get install -y --no-install-recommends gcc libcurl4-openssl-dev && rm -rf /var/lib/apt/lists/*
+
+# 先拷依赖文件 — 利用 Docker cache
+COPY requirements-api.txt .
+RUN pip install --no-cache-dir --prefix=/install -r requirements-api.txt
+
+# 再装项目本体
+COPY . .
+RUN pip install --no-cache-dir --prefix=/install -e .
+
+# --- 阶段 2: runtime ---
+FROM python:3.11-slim AS runtime
+
+ARG VERSION=unknown
+
+ENV APP_VERSION=${VERSION}
+ENV PYTHONUNBUFFERED=1
+ENV PYTHONDONTWRITEBYTECODE=1
+
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates tzdata && rm -rf /var/lib/apt/lists/* && ln -sf /usr/share/zoneinfo/UTC /etc/localtime && echo "UTC" > /etc/timezone && groupadd --system app && useradd --system --gid app --home /app app
+
+WORKDIR /app
+
+COPY --from=builder /install /usr/local
+COPY --from=builder /build /app
+
+RUN chown -R app:app /app
+
+EXPOSE 8026
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 CMD ["curl", "-fsS", "http://127.0.0.1:8026/api/v1/health"]
+
+ENV API_HOST=0.0.0.0
+ENV API_PORT=8026
+ENV API_WORKERS=1
+ENV API_LOG_LEVEL=info
+ENV META_PROXY=
+ENV META_COOKIES=
+ENV META_TIMEOUT=30
+ENV META_MAX_RETRIES=3
+
+USER app
+
+CMD uvicorn api_server:app --host ${API_HOST} --port ${API_PORT} --workers ${API_WORKERS:-1} --log-level ${API_LOG_LEVEL:-info} --access-log

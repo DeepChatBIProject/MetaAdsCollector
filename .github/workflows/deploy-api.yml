@@ -1,0 +1,164 @@
+# ============================================================
+# Deploy Meta Ads REST API — GitHub Actions CI/CD
+# ============================================================
+# 流程:
+#   1. push 到 main / tag / 手动触发
+#   2. 构建 Docker 镜像 (多阶段 Dockerfile.api)
+#   3. 推到 GitHub Container Registry (GHCR)
+#   4. SSH 到阿里云服务器 pull 新镜像 + 重启容器
+#
+# 需要在 GitHub Repo → Settings → Secrets and variables → Actions 配置:
+#   DEPLOY_HOST        阿里云服务器 IP 或域名
+#   DEPLOY_USER        SSH 用户名 (一般 root)
+#   DEPLOY_SSH_KEY     服务器上 /root/.ssh/authorized_keys 对应私钥
+#   DEPLOY_PATH        服务器上项目目录 (例 /opt/MetaAdsCollector)
+#   DEPLOY_COOKIES     (可选) Meta 登录态 cookies, 格式: "c_user=xxx; xs=yyy"
+#   GHCR_TOKEN         (可选) 推送私有仓库时需要, 默认 secrets.GITHUB_TOKEN 就够
+# ============================================================
+
+name: Deploy REST API
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "api_server.py"
+      - "Dockerfile.api"
+      - "docker-compose.yml"
+      - "requirements-api.txt"
+      - ".dockerignore"
+      - "meta_ads_collector/**"
+  workflow_dispatch:
+    inputs:
+      tag_suffix:
+        description: "附加的镜像标签后缀 (可选, 手动触发时用)"
+        required: false
+        default: ""
+
+concurrency:
+  group: meta-ads-rest-api-deploy
+  cancel-in-progress: false  # 等上一轮部署完再部署下一轮
+
+permissions:
+  contents: read
+  packages: write  # 推 GHCR 需要
+
+env:
+  IMAGE_NAME: ghcr.io/${{ github.repository }}-api
+  DEPLOY_PATH: /opt/MetaAdsCollector
+
+jobs:
+  # ------- 1. 构建 & 推送镜像 -------
+  build-and-push:
+    name: Build & Push Image
+    runs-on: ubuntu-latest
+    outputs:
+      image_tag: ${{ steps.meta.outputs.tag }}
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx (缓存)
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Compute image tags
+        id: meta
+        run: |
+          # 标签策略: latest + SHA7 + 可选 vN
+          SHA_SHORT="$(echo $GITHUB_SHA | cut -c1-7)"
+          SUFFIX="${{ github.event.inputs.tag_suffix }}"
+
+          TAGS=(
+            "${IMAGE_NAME}:latest"
+            "${IMAGE_NAME}:${SHA_SHORT}"
+          )
+
+          # 如果有 tag (v1.2.3), 再加对应镜像标签
+          if [ -n "${GITHUB_REF_NAME}" ] && echo "${GITHUB_REF_NAME}" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            TAGS+=("${IMAGE_NAME}:${GITHUB_REF_NAME}")
+          fi
+
+          echo "tags<<EOF"  >> "$GITHUB_OUTPUT"
+          for t in "${TAGS[@]}"; do
+            echo "$t" >> "$GITHUB_OUTPUT"
+          done
+          echo "EOF" >> "$GITHUB_OUTPUT"
+
+          echo "tag=${IMAGE_NAME}:latest" >> "$GITHUB_OUTPUT"
+          echo "Built tags: ${TAGS[*]}"
+
+      - name: Build & push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile.api
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          build-args: |
+            VERSION=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.licenses=MIT
+
+  # ------- 2. SSH 到阿里云 pull + 重启 -------
+  deploy:
+    name: Deploy to Aliyun Server
+    needs: build-and-push
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: SSH Deploy
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.DEPLOY_HOST }}
+          username: ${{ secrets.DEPLOY_USER }}
+          key: ${{ secrets.DEPLOY_SSH_KEY }}
+          script_timeout: 300
+          # 主机 key 校验 (AWS/阿里云默认主机 key 会变, 首次可选关闭)
+          # host: ${{ secrets.DEPLOY_HOST }}
+          # 如果你想更严格可以配置 known_hosts:
+          # known_hosts: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          script: |
+            set -e
+            echo "==== 1. 拉取项目最新代码 ===="
+            cd ${{ env.DEPLOY_PATH }}
+            git pull --ff-only origin main || echo "仓库不在服务器上, 跳过 pull"
+
+            echo "==== 2. 登录 GHCR ===="
+            echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io \
+              -u "${{ github.actor }}" --password-stdin
+
+            echo "==== 3. 拉取新镜像 ===="
+            export IMAGE_TAG="${{ needs.build-and-push.outputs.image_tag }}"
+            docker compose pull api
+
+            echo "==== 4. 重建 + 重启容器 ===="
+            docker compose up -d --no-deps --force-recreate api
+
+            echo "==== 5. 清理旧镜像 ===="
+            docker image prune -f
+
+            echo "==== 6. 等待容器就绪 (最多 30s) ===="
+            for i in $(seq 1 15); do
+              if curl -fsS http://127.0.0.1:8026/api/v1/health >/dev/null 2>&1; then
+                echo "✅ 健康检查通过 (attempt $i)"
+                curl -s http://127.0.0.1:8026/api/v1/health
+                exit 0
+              fi
+              sleep 2
+            done
+
+            echo "❌ 健康检查未通过, 最近 20 行日志:"
+            docker logs meta-ads-api --tail 20
+            exit 1

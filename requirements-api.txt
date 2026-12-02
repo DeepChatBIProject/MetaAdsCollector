@@ -1,0 +1,7 @@
+# 运行时依赖（阿里云境外服务器直连 Meta）
+fastapi>=0.110
+uvicorn>=0.27
+curl_cffi>=0.17.0
+
+# 可选: 需要登录态 cookies 时保留 PySocks 也没问题
+PySocks>=1.7.1

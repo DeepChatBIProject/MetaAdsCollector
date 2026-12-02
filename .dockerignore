@@ -1,0 +1,69 @@
+# ============================================================
+# .dockerignore — 避免无关文件被打进镜像
+# ============================================================
+
+# Git
+.git
+.gitignore
+.github
+.gitattributes
+
+# Python 虚拟环境 + 缓存
+.venv
+venv
+env
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+.pytest_cache
+.mypy_cache
+.ruff_cache
+
+# 本地 IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# 文档 + 测试
+docs/
+tests/
+mcp/tests/
+scripts/
+CHANGELOG.md
+LICENSE
+README.md
+MANIFEST.in
+Makefile
+mkdocs.yml
+
+# Docker / 部署 (递归排除, 避免循环依赖)
+Dockerfile
+Dockerfile.api
+docker-compose.yml
+docker-compose*.yml
+.dockerignore
+deploy/
+start_api.sh
+.env*
+!.env.api.example
+
+# CI/CD
+ci-results/
+dist/
+build/
+
+# 本地 ad_media / 临时输出
+ad_media/
+*.json
+!requirements-api.txt
+
+# OS
+.DS_Store
+Thumbs.db
+
+# 临时文件 (本次会话用的)
+_test_nike.py
+nike_ads.json
+nike_ads.csv

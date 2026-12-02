@@ -1,17 +1,77 @@
-version: '3.8'
+# ============================================================
+# docker-compose.yml — 阿里云境外服务器部署
+# ============================================================
+# 两种用法:
+#
+#   A) CI/CD 模式 (GitHub Actions 推镜像 → 服务器 pull)
+#      推荐, 稳定快速. 只改 IMAGE_TAG 即可:
+#        IMAGE_TAG=ghcr.io/你的账号/MetaAdsCollector-api:latest \
+#          docker compose pull && docker compose up -d
+#
+#   B) 本地构建 (服务器上直接构建镜像)
+#      删掉 image 那行, 用 build 段:
+#        docker compose up -d --build
+# ============================================================
+
 services:
-  mac-mcp:
-    build: .
-    container_name: meta-ads-collector-mcp
+  api:
+    # CI/CD 模式: 使用 CI 推送到 GHCR 的镜像 (取消注释启用)
+    image: ${IMAGE_TAG:-meta-ads-api:local}
+
+    # 本地构建模式: CI 模式下会被 image 覆盖
+    build:
+      context: .
+      dockerfile: Dockerfile.api
+
+    container_name: meta-ads-api
     restart: unless-stopped
+
+    # 仅内网可访问时改 "127.0.0.1:8026:8026"
+    ports:
+      - "8026:8026"
+
+    # 环境变量
+    #   生产用 .env 文件 (推荐) 或内联 environment
     env_file:
       - .env
-    ports:
-      - "0.0.0.0:8025:8025"
+
+    environment:
+      # 如果存在 .env 中的值会覆盖这里的默认值
+      API_HOST: "0.0.0.0"
+      API_PORT: "8026"
+      META_PROXY: ""                 # 境外服务器直连 = 空
+      META_TIMEOUT: "30"
+      META_MAX_RETRIES: "3"
+
+    # 健康检查
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8026/api/v1/health"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+
+    # 资源限制 (可选, 防止 Meta 请求卡死时 CPU 飙高)
+    # deploy:
+    #   resources:
+    #     limits:
+    #       cpus: '1.0'
+    #       memory: 512M
+    #     reservations:
+    #       cpus: '0.25'
+    #       memory: 128M
+
+    # 日志轮转
     logging:
       driver: json-file
       options:
-        max-size: 20m
+        max-size: "50m"
         max-file: "3"
-    volumes:
-      - ./output:/app/output
+
+    # 网络
+    networks:
+      - default
+
+networks:
+  default:
+    driver: bridge
